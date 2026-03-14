@@ -16,6 +16,32 @@ logger = setup_logging()
 SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 
 
+def _resolve_folder(folder_arg: str) -> Path:
+    """Resolve image folder from cwd, project root, or parent root."""
+    folder = Path(folder_arg)
+    if folder.is_absolute() and folder.exists():
+        return folder
+
+    candidates = [
+        Path.cwd() / folder,
+        Path(__file__).resolve().parent / folder,
+        Path(__file__).resolve().parent.parent / folder,
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+
+    return candidates[0]
+
+
+def _discover_images(folder: Path) -> list[Path]:
+    images: list[Path] = []
+    for ext in SUPPORTED_EXTENSIONS:
+        images.extend(folder.rglob(f"*{ext}"))
+        images.extend(folder.rglob(f"*{ext.upper()}"))
+    return sorted([p for p in images if p.is_file()])
+
+
 def _get_config():
     try:
         from config import get_config
@@ -110,23 +136,23 @@ def main() -> None:
 
     cfg = _get_config()
     symbol = args.symbol or cfg.get("default_symbol", "BTCUSDT")
-    folder = Path(args.process_folder)
+    folder = _resolve_folder(args.process_folder)
 
     if not folder.exists():
         folder.mkdir(parents=True)
-        logger.info("Created %s. Add images and run again.", folder)
+        logger.info("Created %s. Add images and run again.", folder.resolve())
         return
 
-    paths = [
-        p
-        for p in folder.iterdir()
-        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-    ]
+    paths = _discover_images(folder)
     if not paths:
-        logger.info("No images in %s", folder)
+        logger.info(
+            "No images found in %s (supported: %s)",
+            folder.resolve(),
+            ", ".join(sorted(SUPPORTED_EXTENSIONS)),
+        )
         return
 
-    logger.info("Processing %d images from %s", len(paths), folder)
+    logger.info("Processing %d images from %s", len(paths), folder.resolve())
     success = 0
     for p in paths:
         if process_single_image(p, symbol=symbol, save_chart_crops=args.save_crops):

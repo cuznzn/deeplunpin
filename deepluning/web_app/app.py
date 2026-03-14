@@ -1,4 +1,4 @@
-"""Flask web app: upload, predict, background labeling scheduler."""
+"""Flask web app: upload, predict, and self-learning scheduler."""
 
 import os
 import uuid
@@ -14,7 +14,6 @@ try:
 except ImportError:
     pass
 
-# Ensure project root on path
 _root = Path(__file__).resolve().parent.parent
 import sys
 if str(_root) not in sys.path:
@@ -25,12 +24,13 @@ from modules.image_processor import preprocess_for_ocr
 from modules.label_generator import compute_labels_1h_3h_6h
 from modules.market_api import fetch_klines
 from modules.ocr_extractor import extract_timestamps_from_image
+from modules.self_learning import log_prediction, settle_pending_predictions
 from modules.trainer import predict_proba
 from modules.utils import setup_logging
 
 logger = setup_logging()
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16MB
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
 UPLOADS = _root / "uploads"
 UPLOADS.mkdir(parents=True, exist_ok=True)
@@ -52,8 +52,16 @@ def get_current_price(symbol: str, chart_end_time: datetime, interval: str) -> f
     return float(raw[-1]["close"])
 
 
+def _to_up_down(probabilities: dict[str, float]) -> dict[str, float]:
+    up = float(probabilities.get("strong_up", 0.0) + probabilities.get("up", 0.0))
+    down = float(probabilities.get("strong_down", 0.0) + probabilities.get("down", 0.0))
+    total = up + down
+    if total <= 0:
+        return {"up": 0.5, "down": 0.5}
+    return {"up": up / total, "down": down / total}
+
+
 def _process_uploaded_image(image_path: Path, record_id: str, symbol: str = "BTCUSDT") -> None:
-    """Background job: OCR -> API -> labels -> dataset."""
     try:
         preprocessed = preprocess_for_ocr(str(image_path))
         timestamps, ocr_text, ocr_confidence, interval = extract_timestamps_from_image(
@@ -62,12 +70,14 @@ def _process_uploaded_image(image_path: Path, record_id: str, symbol: str = "BTC
         if not timestamps:
             _status[record_id] = {"status": "failed", "error": "No timestamps"}
             return
+
         chart_end_time = timestamps[-1]
         chart_start_time = timestamps[0]
         current_price = get_current_price(symbol, chart_end_time, interval)
         if current_price is None:
             _status[record_id] = {"status": "failed", "error": "No current price"}
             return
+
         labels = compute_labels_1h_3h_6h(symbol, chart_end_time, current_price, interval)
         cfg = _get_config()
         record = {
@@ -92,6 +102,7 @@ def _process_uploaded_image(image_path: Path, record_id: str, symbol: str = "BTC
         }
         append_record(record)
         _status[record_id] = {"status": "labeled", "labels": labels}
+        logger.info("Upload processed and labeled: %s", image_path.name)
     except Exception as e:
         logger.exception("Label job failed: %s", e)
         _status[record_id] = {"status": "failed", "error": str(e)}
@@ -110,6 +121,7 @@ def upload():
     ext = Path(f.filename).suffix.lower()
     if ext not in (".png", ".jpg", ".jpeg"):
         return jsonify({"error": "Invalid format"}), 400
+
     record_id = str(uuid.uuid4())
     path = UPLOADS / f"{record_id}{ext}"
     f.save(path)
@@ -123,6 +135,7 @@ def upload():
             run_date=datetime.now() + timedelta(seconds=2),
             args=[path, record_id, symbol],
         )
+    logger.info("Image uploaded: %s", path)
     return jsonify({"record_id": record_id, "message": "Uploaded. Labeling scheduled."})
 
 
@@ -131,11 +144,27 @@ def predict():
     f = request.files.get("file")
     if not f or f.filename == "":
         return jsonify({"error": "No file"}), 400
-    path = UPLOADS / f"predict_{uuid.uuid4()}{Path(f.filename).suffix}"
+
+    ext = Path(f.filename).suffix.lower()
+    path = UPLOADS / f"predict_{uuid.uuid4()}{ext or '.png'}"
     f.save(path)
+
+    symbol = request.form.get("symbol") or _get_config().get("default_symbol", "BTCUSDT")
+    interval = request.form.get("interval", "1m")
+
     try:
         probs = predict_proba(path)
-        return jsonify({"probabilities": probs})
+        up_down = _to_up_down(probs)
+        prediction_id = log_prediction(str(path), symbol, interval, probs)
+        response = {
+            "prediction_id": prediction_id,
+            "probabilities": probs,
+            "up_probability": round(up_down["up"] * 100, 2),
+            "down_probability": round(up_down["down"] * 100, 2),
+            "message": f"UP probability: {up_down['up'] * 100:.2f}% / DOWN probability: {up_down['down'] * 100:.2f}%",
+        }
+        logger.info("Prediction generated: %s", response["message"])
+        return jsonify(response)
     finally:
         if path.exists():
             path.unlink()
@@ -143,13 +172,19 @@ def predict():
 
 @app.route("/status/<record_id>")
 def status(record_id):
-    s = _status.get(record_id, {"status": "unknown"})
-    return jsonify(s)
+    return jsonify(_status.get(record_id, {"status": "unknown"}))
 
 
-def run():
+@app.route("/self_learning/settle", methods=["POST"])
+def settle():
+    result = settle_pending_predictions()
+    return jsonify(result)
+
+
+def run() -> None:
     scheduler = BackgroundScheduler()
     app.config["scheduler"] = scheduler
+    scheduler.add_job(settle_pending_predictions, "interval", minutes=30)
     scheduler.start()
     port = int(os.getenv("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)

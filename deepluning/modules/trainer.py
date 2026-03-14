@@ -45,7 +45,10 @@ def train(
     dataset_path = Path(dataset_dir)
 
     records = []
-    for p in dataset_path.glob("dataset*.json"):
+    dataset_files = sorted(dataset_path.glob("dataset*.json"))
+    if not dataset_files:
+        logger.warning("No dataset files found in %s", dataset_path)
+    for p in dataset_files:
         try:
             import json
             with open(p, "r", encoding="utf-8") as f:
@@ -55,6 +58,7 @@ def train(
             logger.warning("Skip %s: %s", p, e)
 
     valid = [r for r in records if r.get(label_key) and Path(r.get("image_path", "")).exists()]
+    logger.info("Training samples: total=%d valid=%d label=%s", len(records), len(valid), label_key)
     if len(valid) < 10:
         logger.warning("Too few samples: %d. Need at least 10.", len(valid))
         return models_dir / "checkpoint_latest.pt"
@@ -104,19 +108,23 @@ def train(
     train_ds = ChartDataset(train_recs, transform, label_key)
     val_ds = ChartDataset(val_recs, transform_val, label_key)
 
-    if use_class_weights:
+    if use_class_weights and train_recs:
         counts = {}
         for r in train_recs:
             l = r.get(label_key, "down")
             counts[l] = counts.get(l, 0) + 1
         total = len(train_recs)
-        weights = [total / (len(LABEL_NAMES) * counts.get(LABEL_NAMES[LABEL_TO_IDX.get(r.get(label_key), 1)], 1))
-                   for r in train_recs]
+        weights = []
+        for r in train_recs:
+            lbl = r.get(label_key, "down")
+            class_count = counts.get(lbl, 1)
+            weights.append(total / (len(LABEL_NAMES) * class_count))
         sampler = WeightedRandomSampler(weights, len(weights))
         train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler, num_workers=0)
     else:
         train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+    logger.info("Split: train=%d val=%d model=%s", len(train_recs), len(val_recs), model_name)
 
     if model_name.startswith("efficientnet"):
         model = models.efficientnet_b0(weights=models.EfficientNet_B0_Weights.IMAGENET1K_V1)

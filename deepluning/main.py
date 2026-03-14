@@ -117,13 +117,14 @@ def main() -> None:
         logger.info("Created %s. Add images and run again.", folder)
         return
 
-    paths = [
+    paths = sorted([
         p
-        for p in folder.iterdir()
+        for p in folder.rglob("*")
         if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-    ]
+    ])
     if not paths:
-        logger.info("No images in %s", folder)
+        exts = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+        logger.info("No images found in %s (supported: %s)", folder, exts)
         return
 
     logger.info("Processing %d images from %s", len(paths), folder)

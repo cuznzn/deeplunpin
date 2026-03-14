@@ -25,6 +25,12 @@ from modules.image_processor import preprocess_for_ocr
 from modules.label_generator import compute_labels_1h_3h_6h
 from modules.market_api import fetch_klines
 from modules.ocr_extractor import extract_timestamps_from_image
+from modules.project_setup import ensure_project_structure
+from modules.self_learning import (
+    log_prediction,
+    maybe_retrain_from_new_data,
+    reconcile_pending_predictions,
+)
 from modules.trainer import predict_proba
 from modules.utils import setup_logging
 
@@ -32,6 +38,7 @@ logger = setup_logging()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16MB
 
+ensure_project_structure(_root)
 UPLOADS = _root / "uploads"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 _status: dict[str, dict] = {}
@@ -135,7 +142,35 @@ def predict():
     f.save(path)
     try:
         probs = predict_proba(path)
-        return jsonify({"probabilities": probs})
+        up_prob = float(probs.get("strong_up", 0.0)) + float(probs.get("up", 0.0))
+        down_prob = float(probs.get("down", 0.0)) + float(probs.get("strong_down", 0.0))
+
+        preprocessed = preprocess_for_ocr(str(path))
+        timestamps, _txt, _conf, interval = extract_timestamps_from_image(str(path), preprocessed_image=preprocessed)
+        if not interval:
+            interval = "1h"
+        chart_end_time = timestamps[-1] if timestamps else datetime.utcnow()
+        symbol = request.form.get("symbol") or _get_config().get("default_symbol", "BTCUSDT")
+        current_price = get_current_price(symbol, chart_end_time, interval) if timestamps else None
+        enriched = dict(probs)
+        if current_price is not None:
+            enriched["current_price"] = float(current_price)
+        prediction_id = log_prediction(
+            image_path=path,
+            symbol=symbol,
+            interval=interval,
+            chart_end_time=chart_end_time,
+            probabilities=enriched,
+            log_path=_root / "datasets" / "predictions_pending.json",
+        )
+        logger.info("Prediction generated %s up=%.3f down=%.3f", prediction_id, up_prob, down_prob)
+
+        return jsonify({
+            "prediction_id": prediction_id,
+            "probabilities": probs,
+            "up_probability": round(up_prob * 100, 2),
+            "down_probability": round(down_prob * 100, 2),
+        })
     finally:
         if path.exists():
             path.unlink()
@@ -147,9 +182,20 @@ def status(record_id):
     return jsonify(s)
 
 
+def _reconcile_job() -> None:
+    processed, labeled = reconcile_pending_predictions(
+        log_path=_root / "datasets" / "predictions_pending.json",
+        dataset_dir=_root / "datasets",
+    )
+    if labeled:
+        logger.info("Auto-labeled %d records from pending predictions", labeled)
+        maybe_retrain_from_new_data(dataset_dir=_root / "datasets")
+
+
 def run():
     scheduler = BackgroundScheduler()
     app.config["scheduler"] = scheduler
+    scheduler.add_job(_reconcile_job, "interval", minutes=15, id="self_learning_reconcile", replace_existing=True)
     scheduler.start()
     port = int(os.getenv("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)

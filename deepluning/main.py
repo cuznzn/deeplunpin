@@ -9,6 +9,7 @@ from modules.image_processor import preprocess_for_ocr
 from modules.label_generator import compute_labels_1h_3h_6h
 from modules.market_api import fetch_klines
 from modules.ocr_extractor import extract_timestamps_from_image
+from modules.project_setup import ensure_project_structure
 from modules.utils import setup_logging
 
 logger = setup_logging()
@@ -108,6 +109,7 @@ def main() -> None:
     parser.add_argument("--save_crops", action="store_true", help="Save chart/ROI crops")
     args = parser.parse_args()
 
+    ensure_project_structure()
     cfg = _get_config()
     symbol = args.symbol or cfg.get("default_symbol", "BTCUSDT")
     folder = Path(args.process_folder)
@@ -117,13 +119,13 @@ def main() -> None:
         logger.info("Created %s. Add images and run again.", folder)
         return
 
-    paths = [
-        p
-        for p in folder.iterdir()
+    paths = sorted(
+        p for p in folder.rglob("*")
         if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-    ]
+    )
     if not paths:
-        logger.info("No images in %s", folder)
+        exts = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+        logger.info("No images found in %s (supported: %s)", folder, exts)
         return
 
     logger.info("Processing %d images from %s", len(paths), folder)

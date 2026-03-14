@@ -211,5 +211,11 @@ def predict_proba(image_path: str | Path, model_path: str | Path | None = None) 
     return {LABEL_NAMES[i]: float(p) for i, p in enumerate(probs)}
 
 
-def should_retrain(threshold: int = 200) -> bool:
-    return get_record_count() >= threshold
+def should_retrain(threshold: int | None = None, dataset_dir: str | Path = "datasets") -> bool:
+    if threshold is None:
+        try:
+            from config import get_config
+            threshold = int(get_config().get("retrain_threshold", 200))
+        except Exception:
+            threshold = 200
+    return get_record_count(dataset_dir) >= threshold

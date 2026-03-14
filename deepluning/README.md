@@ -104,3 +104,17 @@ pytest tests/ -v
 docker build -t chart-ocr .
 docker run -p 5000:5000 -v $(pwd)/datasets:/app/datasets -v $(pwd)/uploads:/app/uploads chart-ocr
 ```
+
+
+## Self-learning loop
+
+- `/predict` now stores prediction metadata in `datasets/predictions_pending.json`.
+- A background scheduler checks pending predictions every 15 minutes, fetches future market data, generates labels, and appends records to `datasets/dataset.json`.
+- When retrain threshold is reached, retraining can be triggered via `python trainer_cli.py --auto_retrain`.
+
+### Maintenance commands
+
+```bash
+python trainer_cli.py --reconcile
+python trainer_cli.py --auto_retrain
+```

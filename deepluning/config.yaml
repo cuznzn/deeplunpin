@@ -1,0 +1,11 @@
+label_thresholds:
+  strong_up: 0.01
+  up: 0.0
+  down: -0.01
+  strong_down: -0.01
+
+retrain_threshold: 200
+market_provider: binance
+default_symbol: BTCUSDT
+shard_size: 0
+processing_version: "1.0"

@@ -2,21 +2,67 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Chart OCR - Upload & Predict</title>
+  <title>Chart AI - Upload & Predict</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 860px; margin: 20px auto; line-height: 1.5; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .result { margin-top: 12px; padding: 12px; border-radius: 6px; background: #f8fafc; }
+    .up { color: #0f766e; font-weight: 700; }
+    .down { color: #b91c1c; font-weight: 700; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; }
+  </style>
 </head>
 <body>
-<h1>Chart OCR Dataset Pipeline</h1>
-<p>Upload a chart image to add it to the dataset (with auto-labeling) or get a prediction.</p>
-<h2>Upload (adds to dataset)</h2>
-<form action="/upload" method="post" enctype="multipart/form-data">
-  <input type="file" name="file" accept=".png,.jpg,.jpeg" required>
-  <label>Symbol: <input type="text" name="symbol" value="BTCUSDT" placeholder="BTCUSDT"></label>
-  <button type="submit">Upload</button>
-</form>
-<h2>Predict (model inference)</h2>
-<form action="/predict" method="post" enctype="multipart/form-data">
-  <input type="file" name="file" accept=".png,.jpg,.jpeg" required>
-  <button type="submit">Predict</button>
-</form>
+<h1>Self-Learning Chart AI Pipeline</h1>
+<p>Upload a chart image to save labeled data, or request immediate direction probabilities.</p>
+
+<div class="card">
+  <h2>1) Upload (dataset + auto-labeling)</h2>
+  <form action="/upload" method="post" enctype="multipart/form-data">
+    <input type="file" name="file" accept=".png,.jpg,.jpeg" required>
+    <label>Symbol: <input type="text" name="symbol" value="BTCUSDT" placeholder="BTCUSDT"></label>
+    <button type="submit">Upload</button>
+  </form>
+  <p>After upload, check status via <code>/status/&lt;record_id&gt;</code>.</p>
+</div>
+
+<div class="card">
+  <h2>2) Predict (UP/DOWN probability)</h2>
+  <form id="predictForm" enctype="multipart/form-data">
+    <input type="file" name="file" accept=".png,.jpg,.jpeg" required>
+    <label>Symbol: <input type="text" name="symbol" value="BTCUSDT"></label>
+    <label>Interval: <input type="text" name="interval" value="1m"></label>
+    <button type="submit">Predict</button>
+  </form>
+  <div id="result" class="result" style="display:none;"></div>
+</div>
+
+<script>
+  const form = document.getElementById('predictForm');
+  const result = document.getElementById('result');
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    const resp = await fetch('/predict', { method: 'POST', body: data });
+    const json = await resp.json();
+
+    if (!resp.ok) {
+      result.style.display = 'block';
+      result.innerHTML = `<b>Prediction failed:</b> ${json.error || 'Unknown error'}`;
+      return;
+    }
+
+    const upPct = (json.up_probability * 100).toFixed(1);
+    const downPct = (json.down_probability * 100).toFixed(1);
+    result.style.display = 'block';
+    result.innerHTML = `
+      <div class="up">UP probability: ${upPct}%</div>
+      <div class="down">DOWN probability: ${downPct}%</div>
+      <div>prediction_id: <code>${json.prediction_id}</code></div>
+      <div>${json.message}</div>
+    `;
+  });
+</script>
 </body>
 </html>

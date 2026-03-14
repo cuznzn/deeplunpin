@@ -26,6 +26,7 @@ from modules.label_generator import compute_labels_1h_3h_6h
 from modules.market_api import fetch_klines
 from modules.ocr_extractor import extract_timestamps_from_image
 from modules.trainer import predict_proba
+from modules.lifecycle import log_prediction, auto_label_predictions
 from modules.utils import setup_logging
 
 logger = setup_logging()
@@ -135,10 +136,45 @@ def predict():
     f.save(path)
     try:
         probs = predict_proba(path)
-        return jsonify({"probabilities": probs})
+        up_probability = probs.get("strong_up", 0.0) + probs.get("up", 0.0)
+        down_probability = probs.get("down", 0.0) + probs.get("strong_down", 0.0)
+        interval = request.form.get("interval", "1h")
+        symbol = request.form.get("symbol") or _get_config().get("default_symbol", "BTCUSDT")
+        chart_end_time = datetime.utcnow()
+        prediction_id = log_prediction(
+            image_path=str(path),
+            symbol=symbol,
+            interval=interval,
+            chart_end_time=chart_end_time,
+            probabilities=probs,
+        )
+        logger.info(
+            "Prediction generated for %s: UP %.2f%% / DOWN %.2f%%",
+            path.name,
+            up_probability * 100,
+            down_probability * 100,
+        )
+        return jsonify({
+            "prediction_id": prediction_id,
+            "probabilities": probs,
+            "up_probability": up_probability,
+            "down_probability": down_probability,
+            "up_probability_percent": round(up_probability * 100, 2),
+            "down_probability_percent": round(down_probability * 100, 2),
+            "message": f"UP probability: {up_probability * 100:.2f}% | DOWN probability: {down_probability * 100:.2f}%",
+        })
     finally:
         if path.exists():
             path.unlink()
+
+
+
+
+@app.route("/auto_label", methods=["POST"])
+def auto_label():
+    wait_hours = int(request.args.get("wait_hours", 1))
+    summary = auto_label_predictions(wait_hours=wait_hours)
+    return jsonify(summary)
 
 
 @app.route("/status/<record_id>")

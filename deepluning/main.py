@@ -123,7 +123,7 @@ def main() -> None:
         if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
     ]
     if not paths:
-        logger.info("No images in %s", folder)
+        logger.info("No images found in %s (supported: .png, .jpg, .jpeg)", folder)
         return
 
     logger.info("Processing %d images from %s", len(paths), folder)
